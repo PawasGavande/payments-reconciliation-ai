@@ -1,0 +1,217 @@
+
+Assumptions (v2):
+  - Reconciliation month: March 2025 (2025-03-01 → 2025-03-31).
+  - Amounts are in USD. Bank truncates (floors) sub-cent fractions on settlement.
+  - Settlements expected within 1–2 business days of transaction timestamp.
+    • 1–3 days delay → "expected spillover" (timing difference, not an error).
+    • 4+ days delay  → "unexpected delay" (requires investigation).
+  - A match requires: txn_id in both tables AND |txn.amount − set.amount| ≤ $0.005.
+  - Rounding differences detected at TWO levels:
+      (a) per-transaction: 0 < |diff| ≤ $0.005  (sub-tolerance, visible individually)
+      (b) aggregate: sum(txn) ≠ sum(set) due to compounding truncations
+  - Valid refunds carry an original_txn_id that references a prior payment.
+    An invalid refund has no such reference OR references a non-existent payment.
+  - A duplicate settlement shares a txn_id with a different settlement_id.
+  - Missing settlement: a payment with no entry at all in the settlements table.
+
+System Limitations:
+  - Assumes txn_id is a stable, consistent key across both platform and bank systems.
+  - Does not handle partial settlements or split payments (one txn → many settlements).
+  - Does not incorporate customer-level reconciliation (chargebacks, disputes, holds).
+
+Generated 46 transactions and 40 settlements.
+
+
+══════════════════════════════════════════════════════════════════════
+  PAYMENTS RECONCILIATION REPORT — March 2025  (v2)
+══════════════════════════════════════════════════════════════════════
+
+──────────────────────────────────────────────────────────────────────
+  📋  ISSUE SUMMARY
+──────────────────────────────────────────────────────────────────────
+missing_settlements              1
+timing_expected_spillover        2
+timing_unexpected_delay          1
+duplicate_settlements            1
+rounding_differences             1
+invalid_refunds                  1
+valid_refunds                    5
+─────────────────────        ─────
+total_anomalies                  7
+unique_affected_txns             7
+
+──────────────────────────────────────────────────────────────────────
+  💰  AGGREGATE TOTALS
+──────────────────────────────────────────────────────────────────────
+  Transaction total (payments)     : $   37,949.93
+  Settlement total  (raw, w/dupes) : $   37,320.32
+  Duplicate inflation              : $    1,312.86  ← over-reported
+  Settlement total  (corrected)    : $   34,170.65
+  ─────────────────────────────────────────────────────
+  Total gap (txn − corrected set)  : $  3,779.2830
+
+──────────────────────────────────────────────────────────────────────
+  🔍  GAP BREAKDOWN
+──────────────────────────────────────────────────────────────────────
+  Missing settlements              : $    1,942.45
+  Timing differences (out-of-month): $    1,836.81
+  Rounding differences             : $      0.0030
+  ─────────────────────────────────────────────────────
+  Explained gap                    : $  3,779.2630
+  Unexplained residual             : $      0.0200
+                                         ↳ Likely cumulative floating-point precision or
+                                           multi-transaction rounding below tolerance.
+
+──────────────────────────────────────────────────────────────────────
+  [1]  MISSING SETTLEMENTS
+──────────────────────────────────────────────────────────────────────
+      txn_id  amount                  timestamp              issue  financial_impact
+TXN-DW2PCN9T 1942.45 2025-03-27 16:25:11.493685 missing_settlement           1942.45
+
+  ℹ️  This payment has no corresponding settlement row. Funds were
+debited from the customer but never confirmed as received by the bank.
+
+──────────────────────────────────────────────────────────────────────
+  [2]  TIMING DIFFERENCES — Expected Spillover (≤3 days)
+──────────────────────────────────────────────────────────────────────
+settlement_id       txn_id  amount            settlement_date  delay_days  financial_impact
+ SET-DALY8OZC TXN-AZYTJXEP  912.91 2025-04-01 09:00:00.000000         1.8            912.91
+ SET-93KMKZEB TXN-874FRHOC  764.16 2025-04-01 13:04:10.221871         1.0            764.16
+
+  ℹ️  Settled ≤3 days after transaction — normal cross-month
+spillover. No action required; include in next-month's settlement
+total.
+
+──────────────────────────────────────────────────────────────────────
+  [3]  TIMING DIFFERENCES — Unexpected Delay (>3 days)
+──────────────────────────────────────────────────────────────────────
+settlement_id       txn_id  amount            settlement_date  delay_days  financial_impact
+ SET-7SRCBPLJ TXN-A1WJ0TPA  159.74 2025-04-05 15:56:32.174469         8.3            159.74
+
+  ℹ️  Settled >3 days after transaction — exceeds normal processing
+window. Investigate bank processing queue or system failure.
+
+──────────────────────────────────────────────────────────────────────
+  [4]  DUPLICATE SETTLEMENTS
+──────────────────────────────────────────────────────────────────────
+settlement_id       txn_id  amount            settlement_date  is_original
+ SET-4UX5QRL1 TXN-6WKTAKPU 1312.86 2025-03-17 09:57:03.903769         True
+ SET-N4OLR6N9 TXN-6WKTAKPU 1312.86 2025-03-17 12:57:03.903769        False
+
+  ℹ️  This settlement row is a duplicate — the same txn_id was settled
+more than once. The extra row inflates the settlement total and must
+be reversed.
+
+  ⚠️  Double-counted amount (extra rows): $1,312.86
+
+──────────────────────────────────────────────────────────────────────
+  [5]  ROUNDING DIFFERENCES
+──────────────────────────────────────────────────────────────────────
+      txn_id  txn_amount  set_amount  diff   rounding_type
+TXN-CWI64CIY      436.33     436.327 0.003 per_transaction
+
+  ℹ️  Bank truncated the settlement amount — the difference is sub-
+cent and within the $0.005 tolerance, so exact matching passes. These
+compound into the aggregate gap.
+
+  Per-transaction gap total: $0.0030
+  Aggregate gap (total):     $3779.2830
+
+──────────────────────────────────────────────────────────────────────
+  [6]  VALID REFUNDS
+──────────────────────────────────────────────────────────────────────
+      txn_id  amount                  timestamp original_txn_id
+TXN-S280XKXW  603.92 2025-03-03 21:28:48.183295    TXN-ZHWJR64D
+TXN-IHAIR4CO  330.13 2025-03-20 12:32:42.966003    TXN-9XPSEIMV
+TXN-NOFY6452 1312.86 2025-03-07 18:49:03.881997    TXN-1T2TALA7
+TXN-U7EEQTUL  479.76 2025-03-24 09:54:20.881058    TXN-3J2D54I3
+TXN-ZS3T60RJ  555.58 2025-03-08 15:56:46.665706    TXN-ZHWJR64D
+
+──────────────────────────────────────────────────────────────────────
+  [7]  INVALID REFUNDS
+──────────────────────────────────────────────────────────────────────
+      txn_id  amount                  timestamp original_txn_id  financial_impact
+TXN-RBSV55PS  164.23 2025-03-23 09:29:52.825321    TXN-OXFQ8MYX            164.23
+
+  ℹ️  Refund references an original_txn_id that does not exist in the
+payments ledger. Either the payment was never recorded or this refund
+is fraudulent.
+
+──────────────────────────────────────────────────────────────────────
+  🧠  ROOT CAUSE ANALYSIS
+──────────────────────────────────────────────────────────────────────
+
+  ⏱️  Timing Issues
+    Affected transactions : 3
+    Financial exposure    : $1,836.8100
+  • 2 expected spillover(s) — normal cross-month batch behaviour; reclassify to April.
+  • 1 unexpected delay(s) — contact bank's settlement operations team.
+
+    ➜ Action: Monitor; auto-clear expected spillovers in T+3
+reconciliation run.
+
+  🗄️  Data Integrity Issues
+    Affected transactions : 2
+    Financial exposure    : $1,312.8600
+  • 1 duplicate settlement pair(s) found.
+  • Likely cause: idempotency failure in bank feed ingestion pipeline.
+
+    ➜ Action: De-duplicate by keeping earliest settlement_id per
+txn_id; audit ingestion pipeline for missing dedup keys.
+
+  🔢  Rounding / Precision Issues
+    Affected transactions : 1
+    Financial exposure    : $0.0030
+  • 1 transaction(s) with sub-cent truncation.
+  • Bank applies floor() instead of round() — compounding effect on totals.
+
+    ➜ Action: Align bank and platform on IEEE 754 rounding standard;
+accept residuals < $0.01 aggregate as immaterial.
+
+  ❌  Missing Data
+    Affected transactions : 1
+    Financial exposure    : $1,942.4500
+  • 1 payment(s) with no settlement row.
+  • Could be a failed bank transmission or a delayed batch file.
+
+    ➜ Action: Re-request settlement file for the specific txn_ids;
+escalate to bank if unresolved after 5 business days.
+
+  🚫  Invalid Operations
+    Affected transactions : 1
+    Financial exposure    : $164.2300  (potential loss if refund already processed)
+  • 1 refund(s) with no valid original_txn_id.
+  • Risk: fraudulent reversals or system mis-routing.
+
+    ➜ Action: Freeze affected refund transactions; route to fraud
+review queue.
+
+──────────────────────────────────────────────────────────────────────
+  🌱  PLANTED ANOMALY VERIFICATION
+──────────────────────────────────────────────────────────────────────
+  timing_difference_unexpected           → TXN-A1WJ0TPA
+  timing_difference_expected             → TXN-AZYTJXEP
+  rounding_difference                    → TXN-CWI64CIY
+  duplicate_settlement                   → TXN-6WKTAKPU
+  missing_settlement                     → TXN-DW2PCN9T
+  invalid_refund                         → TXN-RBSV55PS
+
+══════════════════════════════════════════════════════════════════════
+  TEST SUITE
+══════════════════════════════════════════════════════════════════════
+  PASS  T01  Missing settlement detected ✓
+  PASS  T02  Unexpected timing delay detected ✓
+  PASS  T03  Expected spillover detected ✓
+  PASS  T04  Duplicate settlement detected ✓
+  PASS  T05  Rounding difference detected ✓
+  PASS  T06  Invalid refund detected ✓
+  PASS  T07  Total gap > 0 ✓
+  PASS  T08  Duplicate inflation > 0 ✓
+  PASS  T09  Corrected settlement total < raw total ✓
+  PASS  T10  Valid refunds reference real payments ✓
+  PASS  T11  Per-tx rounding diffs within tolerance ✓
+  PASS  T12  Explained gap ≈ sum of components ✓
+  PASS  T13  Unexpected delays all > 3 days ✓
+  PASS  T14  Expected spillovers all ≤ 3 days ✓
+
+  All 14 tests passed. ✅
